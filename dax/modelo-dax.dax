@@ -1,0 +1,306 @@
+// =====================================================================
+// Control de Contratistas: tabla calendario, columnas calculadas y medidas
+// Modelo en estrella: Certificaciones -> Órdenes de trabajo -> Inspecciones -> Reclamos,
+// con dimensiones Contratos y Calendario. Relaciones de muchos a uno, en una sola dirección.
+// =====================================================================
+
+
+// ---------------------------------------------------------------------
+// TABLA CALENDARIO (marcada como tabla de fechas)
+// ---------------------------------------------------------------------
+
+Calendario =
+ADDCOLUMNS (
+    CALENDAR ( DATE ( 2024, 1, 1 ), DATE ( 2025, 12, 31 ) ),
+    "Año", YEAR ( [Date] ),
+    "Trimestre", "T" & QUARTER ( [Date] ),
+    "Mes número", MONTH ( [Date] ),
+    "Mes", FORMAT ( [Date], "mmm yyyy" ),
+    "Orden mes", YEAR ( [Date] ) * 100 + MONTH ( [Date] )
+)
+// La columna Date se renombró a Fecha después de crear la tabla.
+
+// Mes sin el año, para comparar 2024 contra 2025 mes a mes. Se ordena por Mes número.
+Mes corto =
+SWITCH (
+    Calendario[Mes número],
+    1, "Ene", 2, "Feb", 3, "Mar", 4, "Abr", 5, "May", 6, "Jun",
+    7, "Jul", 8, "Ago", 9, "Sep", 10, "Oct", 11, "Nov", 12, "Dic"
+)
+
+
+// ---------------------------------------------------------------------
+// COLUMNAS CALCULADAS EN ÓRDENES DE TRABAJO
+// ---------------------------------------------------------------------
+
+// Si la orden nació de un reclamo 311 (a través de su inspección).
+Origen =
+IF ( ISBLANK ( RELATED ( Reclamos[globalid] ) ), "Sin reclamo", "Reclamo vecinal" )
+
+// Estado traducido para el dashboard. La columna original se conserva porque las medidas
+// de cierre comparan contra "Closed".
+Estado =
+SWITCH (
+    'Órdenes de trabajo'[Estado de la orden],
+    "Closed", "Cerrada",
+    "Pending", "Pendiente",
+    "In Process", "En proceso",
+    "Open", "Abierta",
+    "Cancel", "Cancelada",
+    "Alternate", "Alternativa",
+    'Órdenes de trabajo'[Estado de la orden]
+)
+
+// Fecha de la primera certificación de la orden.
+Primera certificación =
+MINX ( RELATEDTABLE ( Certificaciones ), Certificaciones[Fecha de certificación] )
+
+// Días desde la creación de la orden hasta su primera certificación.
+// Las diferencias negativas son errores de carga y se descartan.
+Días hasta certificar =
+VAR Cert = 'Órdenes de trabajo'[Primera certificación]
+VAR Dias = IF ( ISBLANK ( Cert ), BLANK (), DATEDIFF ( 'Órdenes de trabajo'[Fecha de creación], Cert, DAY ) )
+RETURN IF ( Dias < 0, BLANK (), Dias )
+
+// Días desde el reclamo hasta la creación de la orden.
+Días desde el reclamo =
+VAR FechaReclamo = RELATED ( Reclamos[Fecha del reclamo] )
+VAR Dias = IF ( ISBLANK ( FechaReclamo ), BLANK (), DATEDIFF ( FechaReclamo, 'Órdenes de trabajo'[Fecha de creación], DAY ) )
+RETURN IF ( Dias < 0, BLANK (), Dias )
+
+// Tramos del circuito: RELATED recorre la cadena orden -> inspección -> reclamo.
+Días reclamo a inspección =
+VAR FechaReclamo = RELATED ( Reclamos[Fecha del reclamo] )
+VAR FechaInspeccion = RELATED ( Inspecciones[Fecha de inspección] )
+VAR Dias = IF ( ISBLANK ( FechaReclamo ) || ISBLANK ( FechaInspeccion ), BLANK (), DATEDIFF ( FechaReclamo, FechaInspeccion, DAY ) )
+RETURN IF ( Dias < 0, BLANK (), Dias )
+
+Días inspección a orden =
+VAR FechaInspeccion = RELATED ( Inspecciones[Fecha de inspección] )
+VAR Dias = IF ( ISBLANK ( FechaInspeccion ), BLANK (), DATEDIFF ( FechaInspeccion, 'Órdenes de trabajo'[Fecha de creación], DAY ) )
+RETURN IF ( Dias < 0, BLANK (), Dias )
+
+Días reclamo a certificación =
+VAR FechaReclamo = RELATED ( Reclamos[Fecha del reclamo] )
+VAR Cert = 'Órdenes de trabajo'[Primera certificación]
+VAR Dias = IF ( ISBLANK ( FechaReclamo ) || ISBLANK ( Cert ), BLANK (), DATEDIFF ( FechaReclamo, Cert, DAY ) )
+RETURN IF ( Dias < 0, BLANK (), Dias )
+
+
+// =====================================================================
+// MEDIDAS (tabla Medidas, organizadas en carpetas)
+// =====================================================================
+
+
+// ---------------------------------------------------------------------
+// Carpeta: Montos
+// ---------------------------------------------------------------------
+
+Monto certificado =
+SUM ( Certificaciones[Costo] )
+
+Costo promedio por orden =
+DIVIDE ( [Monto certificado], [Órdenes certificadas] )
+
+// KEEPFILTERS suma la condición a los filtros de la página en lugar de reemplazarlos:
+// si se filtra "Closed", el monto sin cerrar da vacío y no el total.
+Monto certificado sin cerrar =
+CALCULATE (
+    [Monto certificado],
+    KEEPFILTERS ( 'Órdenes de trabajo'[Estado de la orden] <> "Closed" )
+)
+
+// Versiones para tarjetas, con formato "US$ "#,0.0,, (las dos comas dividen por un millón).
+Monto certificado (millones) = [Monto certificado]
+Monto certificado sin cerrar (millones) = [Monto certificado sin cerrar]
+
+// Copia usada solo para la barra de datos de la tabla del Resumen.
+Barra sin cerrar = [Monto certificado sin cerrar]
+
+
+// ---------------------------------------------------------------------
+// Carpeta: Órdenes y cierre
+// ---------------------------------------------------------------------
+
+Órdenes =
+COUNTROWS ( 'Órdenes de trabajo' )
+
+// Una orden certificada es una orden con al menos una certificación en el período.
+Órdenes certificadas =
+DISTINCTCOUNT ( Certificaciones[work_order_id] )
+
+Órdenes certificadas sin cerrar =
+CALCULATE (
+    [Órdenes certificadas],
+    KEEPFILTERS ( 'Órdenes de trabajo'[Estado de la orden] <> "Closed" )
+)
+
+Órdenes certificadas cerradas =
+[Órdenes certificadas] - [Órdenes certificadas sin cerrar]
+
+% certificadas sin cerrar =
+DIVIDE ( [Órdenes certificadas sin cerrar], [Órdenes certificadas] )
+
+// Análisis de sensibilidad: el estado "Alternate" (sin definición pública) se cuenta como cierre.
+% sin cerrar (Alternativa como cierre) =
+DIVIDE (
+    CALCULATE (
+        [Órdenes certificadas],
+        KEEPFILTERS ( NOT 'Órdenes de trabajo'[Estado de la orden] IN { "Closed", "Alternate" } )
+    ),
+    [Órdenes certificadas]
+)
+
+% con reclamo vecinal =
+DIVIDE (
+    CALCULATE ( [Órdenes certificadas], KEEPFILTERS ( 'Órdenes de trabajo'[Origen] = "Reclamo vecinal" ) ),
+    CALCULATE ( [Órdenes certificadas], KEEPFILTERS ( 'Órdenes de trabajo'[Origen] IN { "Reclamo vecinal", "Sin reclamo" } ) )
+)
+
+
+// ---------------------------------------------------------------------
+// Carpeta: Tiempos
+// CROSSFILTER hace que los filtros de fecha (que llegan a Certificaciones) alcancen a las
+// columnas de Órdenes de trabajo, solo dentro de la medida.
+// ---------------------------------------------------------------------
+
+Días hasta certificar (mediana) =
+CALCULATE (
+    MEDIAN ( 'Órdenes de trabajo'[Días hasta certificar] ),
+    CROSSFILTER ( Certificaciones[work_order_id], 'Órdenes de trabajo'[objectid], BOTH )
+)
+
+Reclamo a inspección (mediana) =
+CALCULATE (
+    MEDIAN ( 'Órdenes de trabajo'[Días reclamo a inspección] ),
+    KEEPFILTERS ( NOT ISBLANK ( 'Órdenes de trabajo'[Primera certificación] ) ),
+    CROSSFILTER ( Certificaciones[work_order_id], 'Órdenes de trabajo'[objectid], BOTH )
+)
+
+Inspección a orden (mediana) =
+CALCULATE (
+    MEDIAN ( 'Órdenes de trabajo'[Días inspección a orden] ),
+    KEEPFILTERS ( NOT ISBLANK ( 'Órdenes de trabajo'[Primera certificación] ) ),
+    CROSSFILTER ( Certificaciones[work_order_id], 'Órdenes de trabajo'[objectid], BOTH )
+)
+
+Reclamo a pago (mediana) =
+CALCULATE (
+    MEDIAN ( 'Órdenes de trabajo'[Días reclamo a certificación] ),
+    CROSSFILTER ( Certificaciones[work_order_id], 'Órdenes de trabajo'[objectid], BOTH )
+)
+
+
+// ---------------------------------------------------------------------
+// Carpeta: Ranking
+// ---------------------------------------------------------------------
+
+// Regla de muestra mínima: solo se evalúan contratos con 100 o más órdenes certificadas.
+Contrato evaluable =
+IF ( [Órdenes certificadas] >= 100, 1, 0 )
+
+// ALLSELECTED quita el filtro de contrato y de distrito de cada fila, pero respeta los
+// filtros elegidos en la página: si se elige Brooklyn, el ranking es dentro de Brooklyn.
+Ranking por monto sin cerrar =
+VAR ContratoActual = SELECTEDVALUE ( Contratos[Contrato] )
+RETURN
+    IF (
+        NOT ISBLANK ( ContratoActual ) && [Contrato evaluable] = 1,
+        RANKX (
+            FILTER (
+                ALLSELECTED ( Contratos[Contrato], Contratos[Distrito] ),
+                NOT ISBLANK ( Contratos[Contrato] ) && [Contrato evaluable] = 1
+            ),
+            [Monto certificado sin cerrar], , DESC, DENSE
+        )
+    )
+
+Costo promedio del distrito =
+VAR DistritoActual = SELECTEDVALUE ( Contratos[Distrito] )
+RETURN
+    IF (
+        NOT ISBLANK ( DistritoActual ),
+        CALCULATE ( [Costo promedio por orden], REMOVEFILTERS ( Contratos ), Contratos[Distrito] = DistritoActual )
+    )
+
+// Formato: +0.0%;-0.0%;0.0%
+Desvío de costo vs. distrito =
+VAR Cociente = DIVIDE ( [Costo promedio por orden], [Costo promedio del distrito] )
+RETURN IF ( NOT ISBLANK ( Cociente ), Cociente - 1 )
+
+Alerta de cierre =
+VAR Pct = [% certificadas sin cerrar]
+RETURN
+    IF (
+        [Contrato evaluable] = 1 && NOT ISBLANK ( SELECTEDVALUE ( Contratos[Contrato] ) ),
+        SWITCH ( TRUE (), Pct >= 0.9, "Alta", Pct >= 0.5, "Media", "Baja" )
+    )
+
+Alerta de costo =
+VAR Desvio = [Desvío de costo vs. distrito]
+RETURN
+    IF (
+        [Contrato evaluable] = 1 && NOT ISBLANK ( Desvio ),
+        SWITCH ( TRUE (), Desvio > 0.2, "Alta", Desvio > 0.1, "Media", "Baja" )
+    )
+
+
+// ---------------------------------------------------------------------
+// Carpeta: Formato (medidas de presentación: textos, colores y nombres)
+// Separan el cálculo de cómo se muestra, sin cambiar el formato de las medidas base.
+// ---------------------------------------------------------------------
+
+// FORMAT con "es-AR" usa punto de miles aunque el modelo esté en inglés.
+Órdenes certificadas (tarjeta) =
+FORMAT ( [Órdenes certificadas], "#,0", "es-AR" )
+
+Contrato seleccionado =
+SELECTEDVALUE ( Contratos[Contrato], "Ninguno" ) & "  ·  " & SELECTEDVALUE ( Contratos[Distrito], "" )
+
+Sin cerrar (texto) =
+VAR v = [Monto certificado sin cerrar]
+RETURN
+    IF (
+        NOT ISBLANK ( v ),
+        IF (
+            v >= 1000000,
+            "US$ " & FORMAT ( v / 1000000, "0.0", "es-AR" ) & " mill.",
+            "US$ " & FORMAT ( v / 1000, "#,0", "es-AR" ) & " mil"
+        )
+    )
+
+Costo contrato (texto) =
+"US$ " & FORMAT ( [Costo promedio por orden], "#,0", "es-AR" )
+
+Costo distrito (texto) =
+"US$ " & FORMAT ( [Costo promedio del distrito], "#,0", "es-AR" )
+
+Desvío (texto) =
+FORMAT ( [Desvío de costo vs. distrito], "+0.0%;-0.0%;0.0%", "es-AR" )
+
+Alerta canceladas (texto) =
+VAR Ordenes = CALCULATE ( [Órdenes certificadas], KEEPFILTERS ( 'Órdenes de trabajo'[Estado de la orden] = "Cancel" ) )
+VAR Monto = CALCULATE ( [Monto certificado], KEEPFILTERS ( 'Órdenes de trabajo'[Estado de la orden] = "Cancel" ) )
+VAR MontoTexto = IF ( Monto >= 1000000, FORMAT ( Monto / 1000000, "0.0", "es-AR" ) & " mill.", FORMAT ( Monto / 1000, "#,0", "es-AR" ) & " mil" )
+RETURN IF ( Ordenes > 0, FORMAT ( Ordenes, "#,0", "es-AR" ) & " órdenes · US$ " & MontoTexto, "Sin casos" )
+
+// Certificaciones cuyo número de orden no existe en Órdenes de trabajo.
+Alerta sin orden (texto) =
+VAR SinOrden = FILTER ( Certificaciones, ISBLANK ( RELATED ( 'Órdenes de trabajo'[objectid] ) ) )
+VAR Ordenes = CALCULATE ( [Órdenes certificadas], SinOrden )
+VAR Monto = CALCULATE ( [Monto certificado], SinOrden )
+VAR MontoTexto = IF ( Monto >= 1000000, FORMAT ( Monto / 1000000, "0.0", "es-AR" ) & " mill.", FORMAT ( Monto / 1000, "#,0", "es-AR" ) & " mil" )
+RETURN IF ( Ordenes > 0, FORMAT ( Ordenes, "#,0", "es-AR" ) & " órdenes · US$ " & MontoTexto, "Sin casos" )
+
+// Colores para formato condicional por valor de campo.
+Color fondo alerta =
+SWITCH ( [Alerta de cierre], "Alta", "#FBE6F1", "Media", "#E4F1FA", "Baja", "#EEEAFB" )
+
+Color texto alerta =
+SWITCH ( [Alerta de cierre], "Alta", "#C0266F", "Media", "#1F7BC0", "Baja", "#6E6A8A" )
+
+Color texto alerta costo =
+SWITCH ( [Alerta de costo], "Alta", "#C0266F", "Media", "#1F7BC0", "Baja", "#7B3FF2" )
+
+Color barra estado =
+IF ( SELECTEDVALUE ( 'Órdenes de trabajo'[Estado] ) = "Cerrada", "#CFC4F2", "#E0338A" )

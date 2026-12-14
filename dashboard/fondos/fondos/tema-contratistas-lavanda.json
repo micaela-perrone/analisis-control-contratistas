@@ -1,0 +1,30 @@
+{
+  "name": "Contratistas Lavanda",
+  "dataColors": ["#7B3FF2", "#E0338A", "#1F8FD8", "#C640E8", "#3EC9E0", "#2B2366", "#9B4DF0", "#F08BC0"],
+  "background": "#FFFFFF",
+  "foreground": "#1B1442",
+  "tableAccent": "#7B3FF2",
+  "good": "#1F8FD8",
+  "neutral": "#F2A33A",
+  "bad": "#E0338A",
+  "textClasses": {
+    "callout": { "fontSize": 28, "fontFace": "Segoe UI Semibold", "color": "#1B1442" },
+    "title": { "fontSize": 12, "fontFace": "Segoe UI Semibold", "color": "#1B1442" },
+    "header": { "fontSize": 12, "fontFace": "Segoe UI Semibold", "color": "#1B1442" },
+    "label": { "fontSize": 10, "fontFace": "Segoe UI", "color": "#6E6A8A" }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "background": [{ "show": false, "transparency": 100 }],
+        "border": [{ "show": false }],
+        "dropShadow": [{ "show": false }]
+      }
+    },
+    "page": {
+      "*": {
+        "outspace": [{ "color": { "solid": { "color": "#F4F2FB" } } }]
+      }
+    }
+  }
+}
